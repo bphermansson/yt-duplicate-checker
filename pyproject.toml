@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yt-duplicate-checker"
+version = "0.1.0"
+description = "A GNOME GTK4/Libadwaita desktop application to detect exact and fuzzy duplicate video entries in YouTube playlists."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "yt-dlp>=2025.2.19",
+    "google-api-python-client>=2.0.0",
+    "google-auth-oauthlib>=1.0.0",
+    "google-auth-httplib2>=0.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+]
+
+[project.scripts]
+yt-duplicate-checker = "yt_duplicate_checker.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
