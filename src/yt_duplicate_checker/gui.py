@@ -1066,19 +1066,7 @@ class DuplicateCheckerWindow(Adw.ApplicationWindow):
                 dismiss_btn.connect("clicked", lambda b, key=pair_key: self.on_dismiss_fuzzy(key))
                 btn_box.append(dismiss_btn)
                 
-            row.add_suffix(btn_box)
-            
             list_group.add(row)
-
-
-class DuplicateCheckerApp(Adw.Application):
-    def __init__(self):
-        super().__init__(application_id="org.gnome.YoutubePlaylistDuplicateChecker")
-        self.connect("activate", self.on_activate)
-
-    def on_activate(self, app):
-        win = DuplicateCheckerWindow(application=app)
-        win.present()
 
     def update_bulk_status(self):
         """Update the label and sensitive states of bulk action buttons."""
@@ -1247,3 +1235,14 @@ class DuplicateCheckerApp(Adw.Application):
         self.set_busy(False)
         self.status_label.set_text("Bulk deletion failed.")
         self.show_message_dialog("Bulk Deletion Failed", error)
+
+
+class DuplicateCheckerApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="org.gnome.YoutubePlaylistDuplicateChecker")
+        self.connect("activate", self.on_activate)
+
+    def on_activate(self, app):
+        win = DuplicateCheckerWindow(application=app)
+        win.present()
+
