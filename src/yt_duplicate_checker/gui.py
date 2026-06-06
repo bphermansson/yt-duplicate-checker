@@ -163,6 +163,7 @@ class DuplicateCheckerWindow(Adw.ApplicationWindow):
         self.fuzzy_lookup = {}
         self.is_yt_music = False
         self.false_positives = set()
+        self.selected_indices = set()
 
         # View Stack for results
         self.view_stack = Adw.ViewStack()
@@ -172,6 +173,38 @@ class DuplicateCheckerWindow(Adw.ApplicationWindow):
 
         # Tab 1: Duplicates Page
         duplicates_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        
+        # Bulk Actions Group (only visible when API is connected and duplicates exist)
+        self.bulk_group = Adw.PreferencesGroup()
+        self.bulk_group.set_title("Bulk Actions")
+        self.bulk_group.set_visible(False)
+        duplicates_page.append(self.bulk_group)
+        
+        bulk_row = Adw.ActionRow()
+        bulk_row.set_title("Bulk Deletion")
+        self.bulk_status_label = Gtk.Label(label="0 videos selected")
+        self.bulk_status_label.set_valign(Gtk.Align.CENTER)
+        bulk_row.add_prefix(self.bulk_status_label)
+        
+        bulk_btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        bulk_btn_box.set_valign(Gtk.Align.CENTER)
+        
+        self.select_redundant_btn = Gtk.Button(label="Select Redundant")
+        self.select_redundant_btn.set_tooltip_text("Select all duplicates except the first copy of each")
+        self.select_redundant_btn.connect("clicked", self.on_select_redundant_clicked)
+        bulk_btn_box.append(self.select_redundant_btn)
+        
+        self.deselect_all_btn = Gtk.Button(label="Deselect All")
+        self.deselect_all_btn.connect("clicked", self.on_deselect_all_clicked)
+        bulk_btn_box.append(self.deselect_all_btn)
+        
+        self.delete_selected_btn = Gtk.Button(label="Delete Selected")
+        self.delete_selected_btn.add_css_class("destructive-action")
+        self.delete_selected_btn.connect("clicked", self.on_delete_selected_clicked)
+        bulk_btn_box.append(self.delete_selected_btn)
+        
+        bulk_row.add_suffix(bulk_btn_box)
+        self.bulk_group.add(bulk_row)
         
         # Filter & Sort Group inside Duplicates tab
         self.filter_group = Adw.PreferencesGroup()
@@ -552,6 +585,8 @@ class DuplicateCheckerWindow(Adw.ApplicationWindow):
 
     def clear_results(self):
         """Clear all content inside the results areas."""
+        self.selected_indices.clear()
+        self.bulk_group.set_visible(False)
         while child := self.empty_state_box.get_first_child():
             self.empty_state_box.remove(child)
         while child := self.duplicates_box.get_first_child():
@@ -744,6 +779,12 @@ class DuplicateCheckerWindow(Adw.ApplicationWindow):
         else:  # Default (Similarity Score)
             filtered_fuzzy.sort(key=lambda x: x['similarity'], reverse=True)
             
+        # Show bulk group if connected and duplicates exist
+        has_dups = bool(filtered_exact or filtered_fuzzy)
+        creds = self.get_oauth_creds()
+        self.bulk_group.set_visible(has_dups and creds is not None)
+        self.update_bulk_status()
+
         # Show message if everything was filtered out by the user's search
         if not filtered_exact and not filtered_fuzzy:
             status_page = Adw.StatusPage()
@@ -761,47 +802,55 @@ class DuplicateCheckerWindow(Adw.ApplicationWindow):
             self.duplicates_box.append(exact_group)
             
             for dup in filtered_exact:
-                row = Adw.ActionRow()
-                row.set_title(safe_escape(dup['title']))
-                
-                occurrences_text = ", ".join(f"#{idx + 1}" for idx in dup['occurrences'])
-                row.set_subtitle(safe_escape(f"Channel: {dup['uploader']} | Occurs at positions: {occurrences_text}"))
+                expander = Adw.ExpanderRow()
+                expander.set_title(safe_escape(dup['title']))
+                expander.set_subtitle(safe_escape(f"Channel: {dup['uploader']} | {len(dup['occurrences'])} occurrences"))
                 
                 badge = Gtk.Label(label="EXACT")
                 badge.add_css_class("match-badge")
                 badge.add_css_class("badge-exact")
-                row.add_suffix(badge)
+                expander.add_suffix(badge)
                 
-                btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                btn_box.set_valign(Gtk.Align.CENTER)
+                group_btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                group_btn_box.set_valign(Gtk.Align.CENTER)
                 
                 btn = Gtk.Button.new_from_icon_name("web-browser-symbolic")
                 btn.set_tooltip_text("Open video in browser")
                 btn.add_css_class("video-btn")
                 btn.connect("clicked", lambda b, item=dup: webbrowser.open(self.get_open_url(item)))
-                btn_box.append(btn)
-                
-                if dup['occurrences']:
-                    first_idx = dup['occurrences'][0]
-                    if first_idx < len(self.items_cache) and 'playlist_item_id' in self.items_cache[first_idx]:
-                        for occ_idx in dup['occurrences']:
-                            pos = occ_idx + 1
-                            del_btn = Gtk.Button(label=f"Delete #{pos}")
-                            del_btn.add_css_class("video-btn")
-                            del_btn.add_css_class("destructive-action")
-                            del_btn.set_tooltip_text(f"Delete occurrence at position #{pos} from YouTube playlist")
-                            del_btn.connect("clicked", lambda b, idx=occ_idx: self.confirm_and_delete(idx))
-                            btn_box.append(del_btn)
+                group_btn_box.append(btn)
                 
                 dismiss_btn = Gtk.Button.new_from_icon_name("list-remove-symbolic")
                 dismiss_btn.set_tooltip_text("Dismiss exact duplicate")
                 dismiss_btn.add_css_class("video-btn")
                 dismiss_btn.add_css_class("destructive-action")
                 dismiss_btn.connect("clicked", lambda b, dup_id=dup['id']: self.on_dismiss_exact(dup_id))
-                btn_box.append(dismiss_btn)
+                group_btn_box.append(dismiss_btn)
                 
-                row.add_suffix(btn_box)
-                exact_group.add(row)
+                expander.add_suffix(group_btn_box)
+                
+                for occ_idx in dup['occurrences']:
+                    pos = occ_idx + 1
+                    child_row = Adw.ActionRow()
+                    child_row.set_title(f"Position #{pos}")
+                    
+                    if creds is not None:
+                        chk = Gtk.CheckButton()
+                        chk.set_active(occ_idx in self.selected_indices)
+                        chk.set_valign(Gtk.Align.CENTER)
+                        chk.connect("toggled", self.on_checkbox_toggled, occ_idx)
+                        child_row.add_prefix(chk)
+                        
+                        del_btn = Gtk.Button.new_from_icon_name("user-trash-symbolic")
+                        del_btn.add_css_class("video-btn")
+                        del_btn.add_css_class("destructive-action")
+                        del_btn.set_tooltip_text(f"Delete occurrence at position #{pos} from YouTube playlist")
+                        del_btn.connect("clicked", lambda b, idx=occ_idx: self.confirm_and_delete(idx))
+                        child_row.add_suffix(del_btn)
+                        
+                    expander.add_row(child_row)
+                    
+                exact_group.add(expander)
                 
         # Render Filtered Fuzzy Duplicates UI
         if filtered_fuzzy:
@@ -817,10 +866,9 @@ class DuplicateCheckerWindow(Adw.ApplicationWindow):
                 pos_a = vid_a['original_index'] + 1
                 pos_b = vid_b['original_index'] + 1
                 
-                row = Adw.ActionRow()
-                row.set_title(safe_escape(vid_a['title']))
-                row.set_subtitle(safe_escape(
-                    f"Position #{pos_a} matches position #{pos_b} ({vid_b['title']})\n"
+                expander = Adw.ExpanderRow()
+                expander.set_title(safe_escape(vid_a['title']))
+                expander.set_subtitle(safe_escape(
                     f"Channels: {vid_a['uploader']} vs {vid_b['uploader']}"
                 ))
                 
@@ -834,53 +882,77 @@ class DuplicateCheckerWindow(Adw.ApplicationWindow):
                     badge.add_css_class("badge-medium")
                 else:
                     badge.add_css_class("badge-low")
-                row.add_suffix(badge)
+                expander.add_suffix(badge)
                 
-                btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                btn_box.set_valign(Gtk.Align.CENTER)
-                
-                btn_a = Gtk.Button(label=f"Open #{pos_a}")
-                btn_a.set_tooltip_text(f"Open video at playlist position #{pos_a}")
-                btn_a.add_css_class("video-btn")
-                btn_a.connect("clicked", lambda b, item=vid_a: webbrowser.open(self.get_open_url(item)))
-                btn_box.append(btn_a)
-                
-                btn_b = Gtk.Button(label=f"Open #{pos_b}")
-                btn_b.set_tooltip_text(f"Open video at playlist position #{pos_b}")
-                btn_b.add_css_class("video-btn")
-                btn_b.connect("clicked", lambda b, item=vid_b: webbrowser.open(self.get_open_url(item)))
-                btn_box.append(btn_b)
-                
-                # Deletion Buttons if using YouTube API
-                if 'playlist_item_id' in vid_a:
-                    del_a = Gtk.Button(label=f"Delete #{pos_a}")
-                    del_a.add_css_class("video-btn")
-                    del_a.add_css_class("destructive-action")
-                    del_a.set_tooltip_text(f"Delete video at position #{pos_a} from YouTube playlist")
-                    del_a.connect("clicked", lambda b, idx=vid_a['original_index']: self.confirm_and_delete(idx))
-                    btn_box.append(del_a)
-                if 'playlist_item_id' in vid_b:
-                    del_b = Gtk.Button(label=f"Delete #{pos_b}")
-                    del_b.add_css_class("video-btn")
-                    del_b.add_css_class("destructive-action")
-                    del_b.set_tooltip_text(f"Delete video at position #{pos_b} from YouTube playlist")
-                    del_b.connect("clicked", lambda b, idx=vid_b['original_index']: self.confirm_and_delete(idx))
-                    btn_box.append(del_b)
-                
-                # False Positive Button
                 id_a = vid_a['id']
                 id_b = vid_b['id']
                 pair_key = f"{min(id_a, id_b)}_{max(id_a, id_b)}"
+                
+                group_btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                group_btn_box.set_valign(Gtk.Align.CENTER)
                 
                 fp_btn = Gtk.Button.new_from_icon_name("list-remove-symbolic")
                 fp_btn.set_tooltip_text("Mark as false positive")
                 fp_btn.add_css_class("video-btn")
                 fp_btn.add_css_class("destructive-action")
                 fp_btn.connect("clicked", lambda b, key=pair_key: self.on_dismiss_fuzzy(key))
-                btn_box.append(fp_btn)
+                group_btn_box.append(fp_btn)
                 
-                row.add_suffix(btn_box)
-                fuzzy_group.add(row)
+                expander.add_suffix(group_btn_box)
+                
+                # Video A Row
+                row_a = Adw.ActionRow()
+                row_a.set_title(safe_escape(f"#{pos_a}: {vid_a['title']}"))
+                row_a.set_subtitle(safe_escape(f"Channel: {vid_a['uploader']}"))
+                
+                if creds is not None:
+                    chk_a = Gtk.CheckButton()
+                    chk_a.set_active(vid_a['original_index'] in self.selected_indices)
+                    chk_a.set_valign(Gtk.Align.CENTER)
+                    chk_a.connect("toggled", self.on_checkbox_toggled, vid_a['original_index'])
+                    row_a.add_prefix(chk_a)
+                    
+                    del_a = Gtk.Button.new_from_icon_name("user-trash-symbolic")
+                    del_a.add_css_class("video-btn")
+                    del_a.add_css_class("destructive-action")
+                    del_a.set_tooltip_text(f"Delete video at position #{pos_a} from YouTube playlist")
+                    del_a.connect("clicked", lambda b, idx=vid_a['original_index']: self.confirm_and_delete(idx))
+                    row_a.add_suffix(del_a)
+                    
+                btn_open_a = Gtk.Button.new_from_icon_name("web-browser-symbolic")
+                btn_open_a.set_tooltip_text(f"Open video at position #{pos_a}")
+                btn_open_a.add_css_class("video-btn")
+                btn_open_a.connect("clicked", lambda b, item=vid_a: webbrowser.open(self.get_open_url(item)))
+                row_a.add_suffix(btn_open_a)
+                expander.add_row(row_a)
+                
+                # Video B Row
+                row_b = Adw.ActionRow()
+                row_b.set_title(safe_escape(f"#{pos_b}: {vid_b['title']}"))
+                row_b.set_subtitle(safe_escape(f"Channel: {vid_b['uploader']}"))
+                
+                if creds is not None:
+                    chk_b = Gtk.CheckButton()
+                    chk_b.set_active(vid_b['original_index'] in self.selected_indices)
+                    chk_b.set_valign(Gtk.Align.CENTER)
+                    chk_b.connect("toggled", self.on_checkbox_toggled, vid_b['original_index'])
+                    row_b.add_prefix(chk_b)
+                    
+                    del_b = Gtk.Button.new_from_icon_name("user-trash-symbolic")
+                    del_b.add_css_class("video-btn")
+                    del_b.add_css_class("destructive-action")
+                    del_b.set_tooltip_text(f"Delete video at position #{pos_b} from YouTube playlist")
+                    del_b.connect("clicked", lambda b, idx=vid_b['original_index']: self.confirm_and_delete(idx))
+                    row_b.add_suffix(del_b)
+                    
+                btn_open_b = Gtk.Button.new_from_icon_name("web-browser-symbolic")
+                btn_open_b.set_tooltip_text(f"Open video at position #{pos_b}")
+                btn_open_b.add_css_class("video-btn")
+                btn_open_b.connect("clicked", lambda b, item=vid_b: webbrowser.open(self.get_open_url(item)))
+                row_b.add_suffix(btn_open_b)
+                expander.add_row(row_b)
+                
+                fuzzy_group.add(expander)
 
     def render_full_playlist(self):
         while child := self.full_playlist_box.get_first_child():
@@ -962,6 +1034,12 @@ class DuplicateCheckerWindow(Adw.ApplicationWindow):
             btn_box.append(btn)
 
             if (is_exact or is_fuzzy) and 'playlist_item_id' in item:
+                chk = Gtk.CheckButton()
+                chk.set_active(idx in self.selected_indices)
+                chk.set_valign(Gtk.Align.CENTER)
+                chk.connect("toggled", self.on_checkbox_toggled, idx)
+                row.add_prefix(chk)
+                
                 del_btn = Gtk.Button.new_from_icon_name("user-trash-symbolic")
                 del_btn.set_tooltip_text(f"Delete position #{pos} from YouTube playlist")
                 del_btn.add_css_class("video-btn")
@@ -1001,3 +1079,171 @@ class DuplicateCheckerApp(Adw.Application):
     def on_activate(self, app):
         win = DuplicateCheckerWindow(application=app)
         win.present()
+
+    def update_bulk_status(self):
+        """Update the label and sensitive states of bulk action buttons."""
+        count = len(self.selected_indices)
+        self.bulk_status_label.set_text(f"{count} videos selected")
+        self.delete_selected_btn.set_sensitive(count > 0)
+
+    def on_checkbox_toggled(self, checkbox, idx):
+        active = checkbox.get_active()
+        if active:
+            self.selected_indices.add(idx)
+        else:
+            self.selected_indices.discard(idx)
+        self.update_bulk_status()
+
+    def on_deselect_all_clicked(self, button):
+        self.selected_indices.clear()
+        self.update_bulk_status()
+        self.render_results()
+        self.render_full_playlist()
+
+    def on_select_redundant_clicked(self, button):
+        self.selected_indices.clear()
+        
+        # 1. Select redundant exact duplicates (all except the first one in each group)
+        for dup in self.exact_dups_cache:
+            if dup['id'] in self.false_positives:
+                continue
+            occs = dup['occurrences']
+            if len(occs) > 1:
+                # Add all except the first one
+                for idx in occs[1:]:
+                    self.selected_indices.add(idx)
+                    
+        # 2. Select redundant fuzzy duplicates
+        # Since fuzzy duplicates are pairs, we keep video_a and select video_b,
+        # unless video_a is already selected for deletion, or we already processed this song.
+        kept_songs = set()
+        for pair in self.fuzzy_dups_cache:
+            id_a = pair['video_a']['id']
+            id_b = pair['video_b']['id']
+            pair_key = f"{min(id_a, id_b)}_{max(id_a, id_b)}"
+            if pair_key in self.false_positives:
+                continue
+                
+            idx_a = pair['video_a']['original_index']
+            idx_b = pair['video_b']['original_index']
+            
+            # If neither is already in selected_indices
+            if idx_a not in self.selected_indices and idx_b not in self.selected_indices:
+                # If we haven't already kept the first video, select the second one
+                if id_a not in kept_songs:
+                    self.selected_indices.add(idx_b)
+                    kept_songs.add(id_a)
+                else:
+                    # If we already kept it, select both? No, if we kept one, we should delete the other occurrences.
+                    self.selected_indices.add(idx_a)
+                    self.selected_indices.add(idx_b)
+
+        self.update_bulk_status()
+        self.render_results()
+        self.render_full_playlist()
+
+    def on_delete_selected_clicked(self, button):
+        count = len(self.selected_indices)
+        if count == 0:
+            return
+            
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            heading="Delete Selected Videos?",
+            body=f"Are you sure you want to delete {count} selected videos from your YouTube playlist?"
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("delete", "Delete All")
+        dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        
+        def on_response(d, response_id):
+            d.destroy()
+            if response_id == "delete":
+                self.delete_selected_thread()
+                
+        dialog.connect("response", on_response)
+        dialog.present()
+
+    def delete_selected_thread(self):
+        self.set_busy(True)
+        self.status_label.set_text("Initializing bulk deletion...")
+        
+        threading.Thread(
+            target=self.run_bulk_delete_thread,
+            daemon=True
+        ).start()
+
+    def run_bulk_delete_thread(self):
+        # We need to delete the selected items.
+        # CRITICAL: We must delete items in reverse order of their playlist index!
+        indices_to_delete = sorted(list(self.selected_indices), reverse=True)
+        total = len(indices_to_delete)
+        deleted_count = 0
+        failed_count = 0
+        error_msg = ""
+        
+        creds = self.get_oauth_creds()
+        if not creds:
+            GLib.idle_add(self.on_bulk_delete_failed, "Not connected to YouTube account.")
+            return
+            
+        from yt_duplicate_checker.core import delete_playlist_item_api
+        
+        for i, idx in enumerate(indices_to_delete):
+            if idx >= len(self.items_cache):
+                continue
+                
+            item = self.items_cache[idx]
+            playlist_item_id = item.get('playlist_item_id')
+            title = item.get('title', 'Unknown Title')
+            
+            GLib.idle_add(self.update_status, f"Deleting ({i+1}/{total}): {title}...")
+            
+            try:
+                if playlist_item_id:
+                    delete_playlist_item_api(playlist_item_id, creds)
+                # Remove from local cache
+                self.items_cache.pop(idx)
+                deleted_count += 1
+            except Exception as e:
+                print(f"Failed to delete item at index {idx}: {e}", file=sys.stderr)
+                failed_count += 1
+                error_msg = str(e)
+                
+        # Re-index remaining items
+        for i, item in enumerate(self.items_cache):
+            item['original_index'] = i
+            
+        # Re-run duplicate detection on remaining items
+        threshold = self.threshold_adj.get_value()
+        exact_dups, fuzzy_dups = find_duplicates(self.items_cache, threshold)
+        
+        GLib.idle_add(self.on_bulk_delete_finished, deleted_count, failed_count, error_msg, exact_dups, fuzzy_dups)
+
+    def on_bulk_delete_finished(self, deleted_count, failed_count, error_msg, exact_dups, fuzzy_dups):
+        self.set_busy(False)
+        self.selected_indices.clear()
+        self.update_bulk_status()
+        
+        if failed_count > 0:
+            self.status_label.set_text(f"Bulk deletion finished. Deleted {deleted_count}, failed {failed_count}.")
+            self.show_message_dialog(
+                "Bulk Deletion Finished with Errors",
+                f"Successfully deleted {deleted_count} items.\nFailed to delete {failed_count} items.\nLast error: {error_msg}"
+            )
+        else:
+            self.status_label.set_text(f"Successfully deleted {deleted_count} items.")
+            self.show_message_dialog(
+                "Bulk Deletion Complete",
+                f"Successfully deleted all {deleted_count} selected items."
+            )
+            
+        # Re-render UI
+        self.show_results(self.items_cache, exact_dups, fuzzy_dups)
+
+    def on_bulk_delete_failed(self, error):
+        self.set_busy(False)
+        self.status_label.set_text("Bulk deletion failed.")
+        self.show_message_dialog("Bulk Deletion Failed", error)
