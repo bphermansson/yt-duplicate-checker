@@ -238,6 +238,12 @@ class DuplicateCheckerWindow(Adw.ApplicationWindow):
         self.full_search_row = Adw.EntryRow()
         self.full_search_row.set_title("Search Song / Channel")
         self.full_search_row.connect("changed", lambda entry: self.render_full_playlist())
+        
+        self.remix_filter_btn = Gtk.Button(label="Show Remixes")
+        self.remix_filter_btn.connect("clicked", self.on_remix_filter_clicked)
+        self.remix_filter_btn.set_valign(Gtk.Align.CENTER)
+        self.full_search_row.add_suffix(self.remix_filter_btn)
+        
         self.full_filter_group.add(self.full_search_row)
 
         self.full_playlist_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -1235,6 +1241,15 @@ class DuplicateCheckerWindow(Adw.ApplicationWindow):
         self.set_busy(False)
         self.status_label.set_text("Bulk deletion failed.")
         self.show_message_dialog("Bulk Deletion Failed", error)
+
+    def on_remix_filter_clicked(self, button):
+        current_text = self.full_search_row.get_text().strip().lower()
+        if current_text == "remix":
+            self.full_search_row.set_text("")
+            button.set_label("Show Remixes")
+        else:
+            self.full_search_row.set_text("remix")
+            button.set_label("Clear Filter")
 
 
 class DuplicateCheckerApp(Adw.Application):
