@@ -137,6 +137,39 @@ def is_artist_compatible(item_a: Dict[str, Any], item_b: Dict[str, Any]) -> bool
             
     return True
 
+def get_version_markers(title: str) -> set[str]:
+    """Extract version markers (e.g., 'live', 'remix', 'acoustic') from a video title."""
+    if not title:
+        return set()
+    title_lower = title.lower()
+    markers = set()
+    
+    version_keywords = ['live', 'remix', 'acoustic', 'unplugged', 'instrumental', 'demo', 'karaoke', 'mix', 'cover']
+    
+    # 1. Find inside parentheses/brackets
+    parenthesized = re.findall(r'\[(.*?)\]|\((.*?)\)', title_lower)
+    for group in parenthesized:
+        for text in group:
+            if not text:
+                continue
+            for kw in version_keywords:
+                if re.search(r'\b' + kw + r'\b', text):
+                    markers.add(kw)
+                    
+    # 2. Find after a separator (like dash) at the end of the title
+    parts = re.split(r'\s+[-–—|:]\s+', title_lower)
+    if len(parts) >= 2:
+        last_part = parts[-1]
+        for kw in version_keywords:
+            if re.search(r'\b' + kw + r'\b', last_part):
+                markers.add(kw)
+                
+    return markers
+
+def are_versions_compatible(title_a: str, title_b: str) -> bool:
+    """Check if two video titles represent compatible versions of a song."""
+    return get_version_markers(title_a) == get_version_markers(title_b)
+
 def find_duplicates(items: List[Dict[str, Any]], fuzzy_threshold: float = 0.85) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Find exact and fuzzy duplicates in the playlist items.
     
@@ -244,7 +277,7 @@ def find_duplicates(items: List[Dict[str, Any]], fuzzy_threshold: float = 0.85) 
             similarity = difflib.SequenceMatcher(None, norm_a, norm_b).ratio()
             
             if similarity >= fuzzy_threshold:
-                if is_artist_compatible(item_a, item_b):
+                if is_artist_compatible(item_a, item_b) and are_versions_compatible(item_a['title'], item_b['title']):
                     fuzzy_duplicates.append({
                         'video_a': item_a,
                         'video_b': item_b,

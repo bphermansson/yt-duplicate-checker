@@ -221,3 +221,34 @@ def test_find_duplicates_compatible_artists():
     assert fuzzy[0]['video_b']['id'] == 'vid2'
 
 
+def test_get_version_markers():
+    from yt_duplicate_checker.core import get_version_markers
+    assert get_version_markers("Song") == set()
+    assert get_version_markers("Song (Live)") == {"live"}
+    assert get_version_markers("Song [Remix]") == {"remix"}
+    assert get_version_markers("Live and Let Die") == set()
+    assert get_version_markers("Live and Let Die (Live)") == {"live"}
+    assert get_version_markers("Song (Official Audio)") == set()
+    assert get_version_markers("Song - Live") == {"live"}
+    assert get_version_markers("Song (Acoustic Version)") == {"acoustic"}
+
+def test_are_versions_compatible():
+    from yt_duplicate_checker.core import are_versions_compatible
+    assert are_versions_compatible("Song", "Song (Live)") is False
+    assert are_versions_compatible("Song (Live)", "Song (Remix)") is False
+    assert are_versions_compatible("Song (Live)", "Song (Live at Wembley)") is True
+    assert are_versions_compatible("Song", "Song (Official Video)") is True
+
+def test_find_duplicates_mismatched_versions():
+    from yt_duplicate_checker.core import find_duplicates
+    items = [
+        {'id': 'vid1', 'title': 'Song', 'uploader': 'Artist - Topic', 'url': 'url1', 'original_index': 0},
+        {'id': 'vid2', 'title': 'Song (Live)', 'uploader': 'Artist - Topic', 'url': 'url2', 'original_index': 1},
+        {'id': 'vid3', 'title': 'Song (Remix)', 'uploader': 'Artist - Topic', 'url': 'url3', 'original_index': 2},
+    ]
+    exact, fuzzy = find_duplicates(items, fuzzy_threshold=0.85)
+    assert len(exact) == 0
+    assert len(fuzzy) == 0
+
+
+
